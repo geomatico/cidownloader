@@ -3,9 +3,9 @@ import requests
 import os
 import re
 import subprocess
-from urllib import request, parse
+from urllib import parse
 import zipfile
-import shutil
+import tempfile
 
 atom_urls = {
     'parcels': 'https://www.catastro.hacienda.gob.es/INSPIRE/CadastralParcels/ES.SDGC.CP.atom.xml',
@@ -47,24 +47,38 @@ def download_and_process_municipality(url, epsg, output_gpkg, to_epsg=None):
         to_epsg = epsg
 
     try:
-        try:
-            os.makedirs('downloads')
-        except:
-            pass
-        filename, headers = request.urlretrieve(url)
-        with zipfile.ZipFile(os.path.join(filename), "r") as z:
-            z.extractall(path=os.path.join(os.curdir, 'downloads'))
-        for gml in os.listdir('downloads'):
-            if os.path.splitext(gml)[1] == '.gml':
-                layer_name = gml.split('.')[5]
-                ogr_cmd = """ogr2ogr -update -append -f GPKG -s_srs EPSG:{} -t_srs EPSG:{} -lco IDENTIFIER={} {} {}""" \
-                    .format(epsg, to_epsg, layer_name, output_gpkg + '.gpkg', os.path.join('downloads', gml))
-                # print ("\n Executing: ", ogr_cmd)
-                subprocess.run(ogr_cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            zip_path = os.path.join(tmpdir, 'municipality.zip')
+            extract_dir = os.path.join(tmpdir, 'extracted')
+            os.makedirs(extract_dir)
+
+            with requests.get(url, stream=True, timeout=60) as response:
+                response.raise_for_status()
+                with open(zip_path, 'wb') as f:
+                    for chunk in response.iter_content(chunk_size=65536):
+                        if chunk:
+                            f.write(chunk)
+
+            with zipfile.ZipFile(zip_path, "r") as z:
+                z.extractall(path=extract_dir)
+
+            for gml in os.listdir(extract_dir):
+                if os.path.splitext(gml)[1] == '.gml':
+                    layer_name = gml.split('.')[5]
+                    ogr_cmd = [
+                        'ogr2ogr',
+                        '-update',
+                        '-append',
+                        '-f', 'GPKG',
+                        '-s_srs', 'EPSG:{}'.format(epsg),
+                        '-t_srs', 'EPSG:{}'.format(to_epsg),
+                        '-lco', 'IDENTIFIER={}'.format(layer_name),
+                        output_gpkg + '.gpkg',
+                        os.path.join(extract_dir, gml),
+                    ]
+                    subprocess.run(ogr_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as e:
         print("Error: {}".format(str(e)))
-    finally:
-        shutil.rmtree('downloads')
 
 
 def get_municipality_atoms_url(atom_url, codmun=None):
